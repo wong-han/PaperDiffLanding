@@ -1,0 +1,287 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+import numpy as np
+import torch
+
+from z2_controller_diff import DiffTrackingController, safe_norm
+
+torch.set_default_dtype(torch.float64)
+
+
+@dataclass
+class DiffSimResult:
+    tau: torch.Tensor
+    t: torch.Tensor
+    y: torch.Tensor
+    u: torch.Tensor
+    gimbal_angles: torch.Tensor
+    omega_d: torch.Tensor
+    drag_force_inertial: torch.Tensor
+    attitude_force_inertial: torch.Tensor
+    tracker: DiffTrackingController
+    rocket: Rocket6DoFDiff
+
+
+class Rocket6DoFDiff:
+    """Torch 6-DOF dynamics with three-axis thrust as the only control."""
+
+    def __init__(self, env_params: dict | None = None) -> None:
+        self.m_wet = 4.0
+        self.m_dry = 2.5
+        self.g = 0.981
+        self.alpha_m = 0.036
+        self.r_T_B = (-0.035, 0.0, 0.0)
+        self.T_min = 2.7
+        self.T_max = 8.0
+        self.max_gimbal_deg = 10.0
+        self.J_diag = (4.05e-5, 1.6e-3, 1.6e-3)
+        self.g_i = (-self.g, 0.0, 0.0)
+        default_env = {
+            "k_drag": 0.0,
+            "H_scale": 8.4,
+            "gust_alt_min": 0.5,
+            "gust_alt_max": 1.0,
+            "wind_y": 0.0,
+            "wind_std": 0.0,
+            "state_noise_std": np.zeros(13),
+            "ctrl_noise_std": np.zeros(3),
+        }
+        if env_params is not None:
+            default_env.update(env_params)
+        self.env_params = default_env
+
+    def tensor_like(self, values, like: torch.Tensor) -> torch.Tensor:
+        return torch.as_tensor(values, dtype=like.dtype, device=like.device)
+
+    def g_i_like(self, like: torch.Tensor) -> torch.Tensor:
+        return self.tensor_like(self.g_i, like)
+
+    def r_T_B_like(self, like: torch.Tensor) -> torch.Tensor:
+        return self.tensor_like(self.r_T_B, like)
+
+    def J_like(self, like: torch.Tensor) -> torch.Tensor:
+        return torch.diag(self.tensor_like(self.J_diag, like))
+
+    def J_inv_like(self, like: torch.Tensor) -> torch.Tensor:
+        return torch.diag(1.0 / self.tensor_like(self.J_diag, like))
+
+    def rotation_matrix(self, eta: torch.Tensor) -> torch.Tensor:
+        phi, theta, psi = eta[0], eta[1], eta[2]
+        c_phi, s_phi = torch.cos(phi), torch.sin(phi)
+        c_theta, s_theta = torch.cos(theta), torch.sin(theta)
+        c_psi, s_psi = torch.cos(psi), torch.sin(psi)
+
+        one = torch.ones_like(phi)
+        zero = torch.zeros_like(phi)
+        R_x = torch.stack(
+            (
+                torch.stack((one, zero, zero)),
+                torch.stack((zero, c_phi, -s_phi)),
+                torch.stack((zero, s_phi, c_phi)),
+            )
+        )
+        R_y = torch.stack(
+            (
+                torch.stack((c_theta, zero, s_theta)),
+                torch.stack((zero, one, zero)),
+                torch.stack((-s_theta, zero, c_theta)),
+            )
+        )
+        R_z = torch.stack(
+            (
+                torch.stack((c_psi, -s_psi, zero)),
+                torch.stack((s_psi, c_psi, zero)),
+                torch.stack((zero, zero, one)),
+            )
+        )
+        return R_z @ R_y @ R_x
+
+    def euler_rate_mapping(self, eta: torch.Tensor) -> torch.Tensor:
+        phi, theta = eta[0], eta[1]
+        c_phi, s_phi = torch.cos(phi), torch.sin(phi)
+        c_theta_raw = torch.cos(theta)
+        s_theta = torch.sin(theta)
+        eps = torch.as_tensor(1e-6, dtype=eta.dtype, device=eta.device)
+        c_theta = torch.where(
+            torch.abs(c_theta_raw) < eps,
+            torch.where(c_theta_raw >= 0.0, eps, -eps),
+            c_theta_raw,
+        )
+
+        one = torch.ones_like(phi)
+        zero = torch.zeros_like(phi)
+        return torch.stack(
+            (
+                torch.stack((one, s_phi * s_theta / c_theta, c_phi * s_theta / c_theta)),
+                torch.stack((zero, c_phi, -s_phi)),
+                torch.stack((zero, s_phi / c_theta, c_phi / c_theta)),
+            )
+        )
+
+    def dynamics(self, tau: torch.Tensor | float, state: torch.Tensor, control: torch.Tensor) -> torch.Tensor:
+        del tau
+        m = state[0]
+        vel = state[4:7]
+        eta = state[7:10]
+        omega = state[10:13]
+        if control.numel() != 3:
+            raise ValueError(f"control must contain only [F_Bx, F_By, F_Bz], got {control.numel()} values")
+        F_b = control
+
+        dry_mass = torch.as_tensor(self.m_dry, dtype=state.dtype, device=state.device)
+        m_dot_active = -self.alpha_m * safe_norm(F_b)
+        m_dot = torch.where(m > dry_mass, m_dot_active, torch.zeros_like(m))
+
+        F_drag = self.aerodynamic_force(state)
+
+        R_bi = self.rotation_matrix(eta)
+        accel = (R_bi @ F_b + F_drag) / m + self.g_i_like(state)
+        eta_dot = self.euler_rate_mapping(eta) @ omega
+
+        r_T_B = self.r_T_B_like(state)
+        J = self.J_like(state)
+        J_inv = self.J_inv_like(state)
+        # No direct torque control: all pitch/yaw moments are generated by TVC.
+        # Since r_T_B is parallel to body x, the applied roll moment is zero.
+        M_b = torch.linalg.cross(r_T_B, F_b)
+        omega_dot = J_inv @ (M_b - torch.linalg.cross(omega, J @ omega))
+
+        return torch.cat((m_dot.reshape(1), vel, accel, eta_dot, omega_dot))
+
+    def aerodynamic_force(self, state: torch.Tensor) -> torch.Tensor:
+        """Return the inertial aerodynamic force used by the 6-DOF dynamics."""
+        alt = state[1]  # X 轴定义为高度
+        vel = state[4:7]
+        v_wind = torch.zeros(3, dtype=state.dtype, device=state.device)
+
+        gust_min = self.env_params["gust_alt_min"]
+        gust_max = self.env_params["gust_alt_max"]
+        in_gust = (alt > gust_min) & (alt < gust_max)
+        wind_y = self.tensor_like(self.env_params["wind_y"], like=state)
+        v_wind[1] = torch.where(in_gust, wind_y, torch.zeros_like(wind_y))
+
+        v_rel = vel - v_wind
+        H_scale = self.env_params.get("H_scale", 8.4)
+        k_drag_nominal = self.env_params.get("k_drag", 0.0)
+        v_mag = safe_norm(v_rel)
+        k_drag_effective = k_drag_nominal * torch.exp(-alt / H_scale) * (1.0 + 0.5 * v_mag)
+        return -k_drag_effective * v_mag * v_rel
+
+
+def make_initial_state(X_ref: torch.Tensor, U_ref: torch.Tensor) -> torch.Tensor:
+    """由参考轨迹首帧生成 13 维初始状态 [m, r(3), v(3), eta(3), omega(3)]。"""
+    if X_ref.shape[0] >= 13:
+        return X_ref[:13, 0].clone()
+    zero = torch.zeros((), dtype=X_ref.dtype, device=X_ref.device)
+    return torch.cat(
+        (
+            X_ref[0, 0].reshape(1),
+            X_ref[1:4, 0],
+            X_ref[4:7, 0],
+            torch.stack((zero, U_ref[1, 0], U_ref[2, 0])),
+            torch.zeros(3, dtype=X_ref.dtype, device=X_ref.device),
+        )
+    )
+
+
+def simulate_tracking(
+    X_ref: torch.Tensor,
+    U_ref: torch.Tensor,
+    total_time: torch.Tensor,
+    control_rate: int = 200,
+    sim_rate: int = 200,
+    rocket: Rocket6DoFDiff | None = None,
+    tracker: DiffTrackingController | None = None,
+    drag_estimator=None,
+) -> DiffSimResult:
+    """高频离散积分 6-DOF 姿态/位置跟踪仿真器。"""
+    total_time = total_time.reshape(())
+    rocket = rocket if rocket is not None else Rocket6DoFDiff()
+    tracker = tracker if tracker is not None else DiffTrackingController(
+        X_ref, U_ref, total_time, rocket, drag_estimator=drag_estimator
+    )
+
+    nominal_t = float(total_time.item())
+    if control_rate <= 0 or sim_rate <= 0:
+        raise ValueError("control_rate and sim_rate must be positive")
+    num_ctrl_steps = max(1, int(round(nominal_t * control_rate)))
+    n_sub = max(1, int(np.ceil(sim_rate / control_rate)))
+
+    # End exactly at total_time. Keeping dt_sim as a tensor also preserves the
+    # gradient with respect to the planner's flight-time decision.
+    dt_sim = total_time / (num_ctrl_steps * n_sub)
+    state = make_initial_state(X_ref, U_ref)
+
+    wind_std = rocket.env_params.get("wind_std", 0.0)
+    state_noise_std = torch.as_tensor(rocket.env_params.get("state_noise_std", 0.0), device=state.device, dtype=state.dtype)
+    ctrl_noise_std = torch.as_tensor(rocket.env_params.get("ctrl_noise_std", 0.0), device=state.device, dtype=state.dtype)
+
+    states, controls, gimbal_angles, omega_d_history, t_history = [], [], [], [], []
+    drag_force_history, attitude_force_history = [], []
+    t_current = torch.zeros_like(total_time)
+
+    for i in range(num_ctrl_steps):
+        tau_i = t_current / total_time
+
+        # 状态测量噪声
+        noisy_state = state + torch.randn_like(state) * state_noise_std
+
+        # 控制器计算 (200Hz)
+        control_i = tracker.get_control(noisy_state, tau_i)
+        _, omega_d = tracker.desired_attitude_and_rate(tau_i)
+
+        # 执行机构噪声
+        control_i = control_i + torch.randn_like(control_i) * ctrl_noise_std
+        F_act = control_i[0:3]
+        gimbal_i = torch.atan2(safe_norm(F_act[1:3]), F_act[0])
+
+        # 动力学步进仿真
+        for _ in range(n_sub):
+            states.append(state)
+            controls.append(control_i)
+            omega_d_history.append(omega_d)
+            gimbal_angles.append(gimbal_i)
+            t_history.append(t_current)
+            drag_force_history.append(rocket.aerodynamic_force(state).detach())
+            attitude_force_history.append(tracker.last_attitude_force_inertial.detach())
+
+            tau_sim = t_current / total_time
+            def rhs(x: torch.Tensor) -> torch.Tensor:
+                dx = rocket.dynamics(tau_sim, x, control_i)
+                if wind_std > 0.0:
+                    wind_acc = torch.randn(3, dtype=x.dtype, device=x.device) * wind_std
+                    dx = torch.cat((dx[:4], dx[4:7] + wind_acc, dx[7:]))
+                return dx
+
+            # RK4 is still fully differentiable and is substantially more stable
+            # than explicit Euler for the small-inertia rotational dynamics.
+            k1 = rhs(state)
+            k2 = rhs(state + 0.5 * dt_sim * k1)
+            k3 = rhs(state + 0.5 * dt_sim * k2)
+            k4 = rhs(state + dt_sim * k3)
+            state = state + (dt_sim / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+            t_current = t_current + dt_sim
+
+    # 记录最终状态
+    states.append(state)
+    controls.append(control_i)
+    omega_d_history.append(omega_d)
+    gimbal_angles.append(gimbal_i)
+    t_history.append(t_current)
+    drag_force_history.append(rocket.aerodynamic_force(state).detach())
+    attitude_force_history.append(tracker.last_attitude_force_inertial.detach())
+
+    y = torch.stack(states, dim=1)
+    u = torch.stack(controls, dim=1)
+    omega_d = torch.stack(omega_d_history, dim=1)
+    gimbal = torch.stack(gimbal_angles)
+    t_grid = torch.stack(t_history)
+    tau_grid = t_grid / total_time
+    drag_force = torch.stack(drag_force_history, dim=1)
+    attitude_force = torch.stack(attitude_force_history, dim=1)
+
+    return DiffSimResult(
+        tau_grid, t_grid, y, u, gimbal, omega_d,
+        drag_force, attitude_force, tracker, rocket,
+    )

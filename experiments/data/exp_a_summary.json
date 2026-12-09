@@ -1,0 +1,67 @@
+{
+  "train_scenes": 1000,
+  "val_scenes": 200,
+  "parameters": {
+    "mlp": 122379,
+    "trajectory_branch": 121867
+  },
+  "final_loss": {
+    "mlp": 0.04606833650757575,
+    "trajectory_branch": 0.03428640697777219
+  },
+  "best_loss": {
+    "mlp": 0.04346892887517718,
+    "trajectory_branch": 0.03315193295935254
+  },
+  "accuracy_nondim": {
+    "mlp": {
+      "pos_rmse": 0.009943566860266623,
+      "vel_rmse": 0.01378963176288803,
+      "mass_rmse": 0.0027859740042078967,
+      "thrust_rmse": 0.3351093097737611,
+      "att_rmse_deg": 2.5457988001167946,
+      "time_mae": 0.017428223841613345,
+      "init_pos_err": 0.015750266414506865,
+      "term_pos_err": 0.008192207024740888
+    },
+    "trajectory_branch": {
+      "pos_rmse": 0.007486257731562798,
+      "vel_rmse": 0.012923136620853624,
+      "mass_rmse": 0.0025215347256176443,
+      "thrust_rmse": 0.28499417293454576,
+      "att_rmse_deg": 2.292981262605025,
+      "time_mae": 0.016755013964033606,
+      "init_pos_err": 5.675002807267626e-13,
+      "term_pos_err": 2.642098294574612e-13
+    }
+  },
+  "warmstart": {
+    "cold": {
+      "n_ok": 200,
+      "iters_mean": 12.135,
+      "iters_std": 0.9522473418182904,
+      "iters_median": 12.0,
+      "time_s_mean": 0.17327403050469,
+      "time_s_std": 0.026187294514612415,
+      "time_s_median": 0.16865320000215434
+    },
+    "mlp": {
+      "n_ok": 200,
+      "iters_mean": 5.9,
+      "iters_std": 0.9643650760992956,
+      "iters_median": 6.0,
+      "time_s_mean": 0.08044305149902357,
+      "time_s_std": 0.017377777711525304,
+      "time_s_median": 0.07763044998864643
+    },
+    "tb": {
+      "n_ok": 200,
+      "iters_mean": 5.86,
+      "iters_std": 0.9593747964169165,
+      "iters_median": 6.0,
+      "time_s_mean": 0.08027680699917256,
+      "time_s_std": 0.01836942640133591,
+      "time_s_median": 0.08054700001957826
+    }
+  }
+}

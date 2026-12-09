@@ -1,0 +1,19 @@
+{
+  "planning_success_rate": 1.0,
+  "landing_success_rate": 0.995,
+  "mean_position_error_m": 0.0037656789226152023,
+  "mean_velocity_error_mps": 0.008309130606269114,
+  "mean_attitude_error_deg": 0.6250416253225373,
+  "mean_rate_error_deg_s": 2.827139055016909,
+  "mean_task_loss": 6.589703859841831,
+  "mean_fuel_kg": 0.4223135564609714,
+  "mean_flight_time_s": 3.0118661637789823,
+  "mean_planning_time_s": 0.07877722200122662,
+  "mean_scp_iterations": 5.86,
+  "mean_angle_rate_weight": 0.02068597181337991,
+  "mean_angle_acceleration_weight": 0.08580311826654752,
+  "precompilation_time_s_excluded": 0.6278407999780029,
+  "force_model": "model/force_net_joint.pt",
+  "weight_model": "model/weight_net_joint.pt",
+  "online_pipeline": "frozen TrajNet + joint-finetuned ForceNet + WeightNet + one SCP"
+}
