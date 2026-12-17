@@ -1,14 +1,9 @@
-"""End-to-end V13 pipeline runner (strictly disjoint N=1000 train / 200 held-out test).
+"""Retrain the force and weight models and regenerate experiment outputs.
 
-Stages:
-  1. Pretrain ForceNet (Conv1D, 500 epochs) on frozen clean traj_net.pt
-  2. 1,000-step differentiable closed-loop joint fine-tuning (WeightNet + ForceNet)
-  3. 200-scene held-out validation for:
-       - Proposed (Fixed Weights) -> validation/ablation/g3_fixed_weights
-       - Proposed (Full, final)   -> validation/
-       - Proposed (Full, best)    -> validation/validation_best/
-  4. Regenerate all paper figures (exp_a, exp_b, exp_c) inside v13/experiments/figures/
-     WITHOUT overwriting Manuscript/JGCD/.
+Start with the released trajectory checkpoint and 1,000 + 200 scenes. Training
+overwrites model and result files. Stage 3B evaluates the final paper weights.
+Stage 3C is a separate validation run. Stage 4C reads the existing baseline CSVs.
+See README.md for cached reproduction, multi-azimuth evaluation and Fig. 5.
 """
 
 from __future__ import annotations
@@ -133,12 +128,12 @@ def main() -> None:
         "stage3c_val_full_best.log",
     )
 
-    # Stage 4: Regenerate all paper figures (exp_a, exp_b, exp_c) inside v13/experiments/figures/
+    # Stage 4: Render experiments A-C in image/ using the current validation CSVs.
     run_step("Stage4A-ExpA", EXP_DIR, [PYTHON, "exp_a_trajnet.py"], "stage4a_exp_a.log")
     run_step("Stage4B-ExpB", EXP_DIR, [PYTHON, "exp_b_single_scene.py"], "stage4b_exp_b.log")
     run_step("Stage4C-ExpC", EXP_DIR, [PYTHON, "exp_c_monte_carlo.py"], "stage4c_exp_c.log")
 
-    print(f"\n=== ALL V13 PIPELINE STAGES FINISHED in {(time.perf_counter()-t_all)/60.0:.1f} min ===", flush=True)
+    print(f"\n=== ALL PIPELINE STAGES FINISHED in {(time.perf_counter()-t_all)/60.0:.1f} min ===", flush=True)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Shared Matplotlib style and save helpers for V12 experiment figures."""
+"""Shared Matplotlib style and save helpers for the paper figures."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ PALETTE = {
     "purple": "#6B46C1",
 }
 
-# Physical scaling factors from starship.md
+# Reference scales for converting the simulation outputs to physical units
 L_REF_M = 1000.0
 T_REF_S = 10.0
 M_REF_T = 100.0        # 100,000 kg = 100 t

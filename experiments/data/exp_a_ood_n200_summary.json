@@ -1,23 +1,134 @@
 {
   "n_ood": 200,
+  "rotation_seed": 2026,
+  "ood_dataset_rotated": "exp_a_gen_ood_rotated_n200.pt",
+  "teacher": {
+    "initialization": "cold",
+    "fixed_point_retry_relaxation": 0.4,
+    "source_force_retry_relaxation": 0.5,
+    "weights": [
+      0.01,
+      0.01
+    ],
+    "force_tol": 0.05,
+    "max_updates": 25,
+    "control_rate": 100,
+    "sim_rate": 200
+  },
+  "inputs": {
+    "quadrant_counts": [
+      43,
+      47,
+      65,
+      45
+    ],
+    "azimuth_range_deg": [
+      3.291188588290397,
+      355.5195687075832
+    ],
+    "outside_train_azimuth_range": 120,
+    "unique": 200,
+    "overlap_train": 0,
+    "overlap_held_out": 0
+  },
+  "label_audit": {
+    "valid_scenes": 200,
+    "constraint_tolerance": 1e-06,
+    "restart_indices": [
+      14,
+      18,
+      33,
+      37,
+      56,
+      74,
+      94,
+      104,
+      109,
+      118,
+      144,
+      152,
+      186,
+      190,
+      191
+    ],
+    "source_force_init_indices": [
+      56,
+      74,
+      144
+    ],
+    "max_peak_angle_norm_deg": 59.9999999984736,
+    "max_rate_limit_ratio": 0.4198506200262013,
+    "max_acceleration_limit_ratio": 0.999999999973191,
+    "final_duration_diagnostic": {
+      "peak_deg_per_time_unit_sq": 600.2135454937803,
+      "nominal_bound": 600.0,
+      "above_nominal_bound": 76,
+      "max_relative_excess": 0.0003559091563005712
+    },
+    "max_force_change_rms": 0.04989345457089829,
+    "max_violation_by_constraint": {
+      "initial": 2.8981261834815086e-11,
+      "terminal": 4.707617968631699e-12,
+      "initial_mass": 2.9469759965650155e-12,
+      "mass": 0.0,
+      "altitude": 1.5738672344687949e-12,
+      "glide_slope": 2.631403983599512e-10,
+      "low_thrust": 0.0,
+      "high_thrust": 0.0,
+      "min_duration": 0.0,
+      "max_duration": 0.0,
+      "tilt": 0.0,
+      "rate": 0.0,
+      "acceleration": 0.0,
+      "endpoint_rates": 7.712493737532752e-12,
+      "force_rms_mismatch": 6.938893903907228e-18
+    }
+  },
   "mlp_ood": {
-    "pos_rmse": 0.021694856447931645,
-    "vel_rmse": 0.02414945820075744,
-    "mass_rmse": 0.005831379981059344,
-    "thrust_rmse": 0.5658460772780274,
-    "att_rmse_deg": 4.285062794096882,
-    "time_mae": 0.04456000541550204,
-    "init_pos_err": 0.041174160345994436,
-    "term_pos_err": 0.013769563655930326
+    "pos_rmse": 0.09715657376151024,
+    "vel_rmse": 0.06837568125540895,
+    "mass_rmse": 0.026292146170943012,
+    "thrust_rmse": 1.1019910577957979,
+    "att_rmse_deg": 10.148781889303374,
+    "time_mae": 0.1400976192791845,
+    "init_pos_err": 0.22559926969042338,
+    "term_pos_err": 0.05703596126483067
   },
   "tb_ood": {
+    "pos_rmse": 0.014634127685226352,
+    "vel_rmse": 0.02358780621409502,
+    "mass_rmse": 0.007309863509380119,
+    "thrust_rmse": 0.5607611996640066,
+    "att_rmse_deg": 4.6480359999103955,
+    "time_mae": 0.037365294553546737,
+    "init_pos_err": 1.0589100259832962e-12,
+    "term_pos_err": 3.629031173827772e-13
+  },
+  "mlp_ood_unrotated": {
+    "pos_rmse": 0.02169485644793165,
+    "vel_rmse": 0.024149458200757444,
+    "mass_rmse": 0.005831379981059346,
+    "thrust_rmse": 0.5658460772780274,
+    "att_rmse_deg": 4.2850627940968815,
+    "time_mae": 0.04456000541550204,
+    "init_pos_err": 0.04117416034599446,
+    "term_pos_err": 0.013769563655930316
+  },
+  "tb_ood_unrotated": {
     "pos_rmse": 0.013683580232631727,
-    "vel_rmse": 0.022480624014606425,
+    "vel_rmse": 0.02248062401460643,
     "mass_rmse": 0.007227843775511762,
     "thrust_rmse": 0.4912024784393027,
     "att_rmse_deg": 3.9398511026040053,
     "time_mae": 0.038514329948801176,
     "init_pos_err": 7.22203848952863e-13,
     "term_pos_err": 3.436271178735879e-13
+  },
+  "sha256": {
+    "exp_a_gen_ood_dataset_n200.pt": "18c5761edeb8a959b9ed3c19ef77f98b79aa0c4588d11a2ee1ff70c41589faba",
+    "exp_a_gen_ood_rotated_n200.pt": "2efa93113b741a67e7c45209787deadec1daa09176ffa22aa5df9beff74c157a",
+    "exp_a_mlp_n1000.pt": "3c1a4c44b0c00abbc2f4d2769a5256e4d4ae23abc7661fdd331a33ce52a28426",
+    "traj_net.pt": "bfb2524a29451abd6f3e1868d17a06dd1814d6fa695178b3a012977a3704662e",
+    "fixed_point_dataset.pt": "1c24bbde6d0034a4aa4d8d17aec04ae5b0a332293d9b0468062db57b609d9351"
   }
 }

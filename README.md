@@ -1,6 +1,6 @@
-# Learning Enhanced Differentiable Co-Optimization for Powered Descent Landing
+# Learning Enhanced Differentiable Optimization for Powered Descent Landing
 
-Implementation of **"Learning Enhanced Differentiable Co-Optimization for Powered Descent Landing"**  
+Implementation of **"Learning Enhanced Differentiable Optimization for Powered Descent Landing"**
 
 ---
 
@@ -44,6 +44,7 @@ This repository provides the full differentiable planning-and-control co-optimiz
 │   ├── force_net_joint.pt          # Jointly fine-tuned residual-force branch
 │   └── weight_net_joint.pt         # Jointly fine-tuned adaptive weight network
 ├── validation/                     # Saved 200-scene Monte Carlo CSV results
+├── results/                        # Paper figures (Figs. 4–10, PDF)
 └── experiments/
     ├── exp_a_trajnet.py            # Section 4.1: Training loss & ID accuracy (Fig. 4, Table 2)
     ├── run_ood_n200.py             # Section 4.1: Out-of-distribution generalization (Table 2)
@@ -51,6 +52,7 @@ This repository provides the full differentiable planning-and-control co-optimiz
     ├── exp_b_single_scene.py       # Section 4.2: Single-scene mechanistic analysis (Figs. 6–8)
     ├── exp_c_monte_carlo.py        # Section 4.3: 200-scene Monte Carlo results (Table 3, Figs. 9–10)
     ├── run_3dof_with_drag.py       # Section 4.3: 3-DOF w. Drag baseline runner
+    ├── run_6dof_scvx.py            # Section 4.3: 6-DOF SCP baseline runner (RK4)
     ├── plot_style.py               # Shared publication-quality Matplotlib style
     └── data/                       # Cached experiment outputs for fast --plot-only plotting
 ```
@@ -69,11 +71,12 @@ pip install -r requirements.txt
 
 ## Quick Reproduction of Paper Figures and Tables
 
-All experiment scripts support fast figure regeneration from the cached experiment data in `experiments/data/` (outputs are written to `image/`):
+The following commands use cached data in `experiments/data/` and write figures to `image/`.
 
 ```bash
-# Section 4.1: Training loss curves (Fig. 4) & InD test accuracy (Table 2)
+# Section 4.1: Training loss curves (Fig. 4) & InD and OOD test accuracy (Table 2)
 python experiments/exp_a_trajnet.py --plot-only
+python experiments/run_ood_n200.py
 
 # Section 4.2: Planned 3D trajectories with attitude/thrust arrows & terminal zoom (Fig. 5)
 python experiments/plot_single_scene_3d.py
@@ -85,13 +88,13 @@ python experiments/exp_b_single_scene.py --plot-only
 python experiments/exp_c_monte_carlo.py --plot-only
 ```
 
-To re-run the underlying simulations from scratch instead of loading cached `.npz` files, omit `--plot-only` (or pass `--recompute` to `plot_single_scene_3d.py`).
+Omit `--plot-only` to rerun experiments A and B or to rebuild Table 3 from the saved CSVs. Use `--recompute` for Fig. 5 and `--rebuild` for the OOD labels.
 
 ---
 
 ## Full Training & Evaluation Pipeline
 
-To run the complete pipeline (pretraining, closed-loop differentiable joint fine-tuning, and 200-scene evaluation):
+The pipeline starts from `model/traj_net.pt` and overwrites the trained models and validation results.
 
 ```bash
 # Optional: regenerate offline fixed-point dataset
@@ -108,10 +111,15 @@ Individual stages can also be executed directly:
 python c2_pretrain_models.py --dataset data/fixed_point_dataset.pt
 
 # 2. Closed-loop differentiable joint fine-tuning of WeightNet + ForceNet
-python c3_train_weight_net.py --dataset data/fixed_point_dataset.pt
+python c3_train_weight_net.py --finetune-force --steps 1000 --min-steps 1000 \
+    --workers 6 --lr 2e-3 --lr-min-ratio 0.02 --eval-every 20 \
+    --output model/weight_net_joint.pt --force-output model/force_net_joint.pt
 
 # 3. 200-scene held-out Monte Carlo evaluation
-python c4_validate_one_shot.py --dataset data/fixed_point_dataset.pt
+python c4_validate_one_shot.py --weight-model model/weight_net_joint.pt --force-model model/force_net_joint.pt
+
+# 4. Full 6-DOF SCP baseline (200 scenes, separate results in runs/g6_rk4/)
+python experiments/run_6dof_scvx.py
 ```
 
 ---

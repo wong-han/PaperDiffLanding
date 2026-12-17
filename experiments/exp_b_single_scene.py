@@ -1,26 +1,9 @@
-"""
-Part 2 (Section IV.B): Single-Scene Mechanistic Analysis on Planar Z=0 Descent.
+"""Single-scene tracking, residual forces and attitude responses (Figs. 6-8).
 
-Part 2A — Residual-Force Compensation (matching reference 2x2 layout):
-  (a) 3-DOF Fuel-Only
-  (b) Drag Comp. Only         (outer fixed-point iteration with F_drag only)
-  (c) Drag + Attitude Comp.   (outer fixed-point iteration with F_drag + F_att)
-  (d) Full 6-DOF SCvx         (exact 6-DOF SCvx benchmark)
-  -> exp_b_force_tracking.{png,pdf}
-  -> exp_b_force_comparison.{png,pdf}
-
-Part 2B — Adaptive Trackability Weights (2x2 attitude causal analysis):
-  1. Force Comp. (Fuel-Only)     : V12 ForceNet + zero weights
-  2. Force Comp. + Fixed Weights : V12 ForceNet + fixed weights (0.01)
-  3. Proposed Co-Opt.            : V12 Joint WeightNet + ForceNet + Trajectory Branch
-  4. Full 6-DOF SCvx             : Exact 6-DOF SCvx benchmark
-  -> exp_b_attitude_causal.{png,pdf}
-
-Saves all raw trajectories, forces, weights, and metrics to:
-  - data/exp_b_data.npz
-  - data/exp_b_summary.json
-
-Run with --plot-only to regenerate figures from data/exp_b_data.npz without re-simulating.
+Figs. 6-7 use fixed-point compensation for the reduced models that include
+residual forces. The applied profile is the input to the last successful solve.
+Fig. 8 compares weight choices with the same joint force model and a 6-DOF baseline.
+Use --plot-only to render the saved data without running the simulations.
 """
 
 from __future__ import annotations
@@ -170,6 +153,9 @@ def _run_fixed_point(
         else torch.zeros_like(applied_drag)
     )
     applied = applied_drag + applied_att
+    # The initial fuel-only trajectory has no compensation.
+    used_drag = torch.zeros_like(applied_drag)
+    used_att = torch.zeros_like(applied_att)
 
     for it in range(1, max_iters + 1):
         try:
@@ -196,11 +182,13 @@ def _run_fixed_point(
         measured = measured_drag + measured_att
         change = vector_rms(measured - applied)
         X_cur, U_cur, sig_cur, res_cur = X_next, U_next, sig_next, res_next
-        applied_drag, applied_att, applied = measured_drag, measured_att, measured
+        # Keep the input paired with this rollout, even if the next solve fails.
+        used_drag, used_att = applied_drag, applied_att
         if change <= tol:
             break
+        applied_drag, applied_att, applied = measured_drag, measured_att, measured
 
-    return X_cur, sig_cur, res_cur, applied_drag, applied_att
+    return X_cur, sig_cur, res_cur, used_drag, used_att
 
 
 def run_simulations(control_rate: int = 100, sim_rate: int = 500) -> tuple[dict, dict]:
@@ -215,7 +203,7 @@ def run_simulations(control_rate: int = 100, sim_rate: int = 500) -> tuple[dict,
     fixed_w = fixed_attitude_weights(cfg, 0.01, 0.01)
     cold_ws = planner.model.initialize_trajectory()
 
-    # Load V13 trained networks (2000-scene TrajNet + 1000-step jointly fine-tuned ForceNet/WeightNet)
+    # Load the trajectory branch and the two final joint checkpoints.
     traj_ckpt = torch.load(V13_DIR / "model" / "traj_net.pt", map_location="cpu", weights_only=False)
     traj_net = TrajectoryNet(hidden_dim=traj_ckpt["hidden_dim"], latent_dim=traj_ckpt["latent_dim"])
     traj_net.load_state_dict(traj_ckpt["model"])
@@ -270,7 +258,7 @@ def run_simulations(control_rate: int = 100, sim_rate: int = 500) -> tuple[dict,
         )
         cases["p2a_drag_att"] = _pack_case(X3, sig3, res3, cd3, ca3)
 
-        # --- Part 2B: Adaptive Trackability Weights (with V12 ForceNet) ---
+        # --- Part 2B: Adaptive Trackability Weights (with the joint ForceNet) ---
         ctx = scene_context(scene)
         X_pred, U_pred, sig_pred = traj_net(ctx, cfg)
         F_net = force_net(X_pred, U_pred, sig_pred)
@@ -291,7 +279,7 @@ def run_simulations(control_rate: int = 100, sim_rate: int = 500) -> tuple[dict,
                                   rocket=Rocket6DoFDiff(env_params=scene["environment"]))
         cases["p2b_force_fixed"] = _pack_case(Xb2, sigb2, resb2, F_net, None)
 
-        # 3. Proposed Co-Opt. (V12 WeightNet + ForceNet)
+        # 3. Proposed Co-Opt. (joint WeightNet + ForceNet)
         with redirect_stdout(io.StringIO()):
             Xb3, Ub3, sigb3, _, _ = planner(w_rate_net, w_acc_net, warm_start_trajectory=ws_net, force_sequence=F_net)
         resb3 = simulate_tracking(Xb3, Ub3, sigb3, control_rate=control_rate, sim_rate=sim_rate,
@@ -416,17 +404,16 @@ def plot_part2a_forces(data: dict[str, np.ndarray]) -> None:
         f_act = data[f"{key}__actual_force"] * F_REF_MN
         f_cmp = data[f"{key}__comp_force"] * F_REF_MN
 
-        # Plot Actual first (col 1) and Comp. second (col 2) for clean 2-column legend alignment
+        # Pair the measured and applied curves in each axis's legend column.
         for i in range(3):
             ax.plot(
                 t_s, f_act[i], color=comp_colors[i], lw=1.35, ls="-",
                 label=rf"Actual $F_{{\mathrm{{res}},{axes_lbl[i]}}}$",
             )
-        if show_comp:
-            for i in range(3):
+            if show_comp:
                 ax.plot(
                     t_s, f_cmp[i], color=comp_colors[i], lw=1.1, ls="--", alpha=0.88,
-                    label=rf"Comp. $\hat{{F}}_{{\mathrm{{res}},{axes_lbl[i]}}}$",
+                    label=rf"Applied $\hat{{F}}_{{\mathrm{{res}},{axes_lbl[i]}}}$",
                 )
 
         ax.set_xlabel("Time [s]")
@@ -434,13 +421,14 @@ def plot_part2a_forces(data: dict[str, np.ndarray]) -> None:
         ax.set_xlim(0.0, float(t_s[-1]))
         ax.set_ylim(-2.6, 4.5)
         ax.grid(True)
-        ax.legend(
-            ncol=2 if show_comp else 1,
-            loc="upper right",
-            fontsize=9.4,
-            handlelength=2.1,
-            columnspacing=0.9,
-        )
+        if show_comp:
+            ax.legend(
+                ncol=3, loc="upper center", fontsize=9.0,
+                handlelength=1.65, handletextpad=0.44, columnspacing=1.30,
+                borderpad=0.42, labelspacing=0.34,
+            )
+        else:
+            ax.legend(loc="upper right", fontsize=9.4, handlelength=2.1, columnspacing=0.9)
 
         save_figure(fig, FIG_DIR, stem)
         print(f"Saved: {stem}.png/.pdf")

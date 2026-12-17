@@ -4,3 +4,9 @@ __pycache__/
 .DS_Store
 logs/
 image/
+*.log
+experiments/data/*.partial.pt
+model/*_best.pt
+model/*_step*_init.pt
+validation/validation_best/
+runs/

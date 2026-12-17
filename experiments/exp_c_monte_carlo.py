@@ -1,12 +1,6 @@
-"""
-Monte Carlo 200-scene comparison of four guidance strategies in physical units (starship.md).
+"""Aggregate the four Monte Carlo CSVs in physical units (Table 3 and Figs. 9-10).
 
-Generates standalone individual figures (PNG + PDF) for LaTeX subfigure assembly:
-  - mc_err_pos, mc_err_vel, mc_err_att, mc_err_rate
-  - mc_disp_pos, mc_disp_vel, mc_disp_att, mc_disp_rate
-  - mc_fuel, mc_flight_time, mc_plan_time
-
-Saves raw arrays to data/exp_c_data.npz and physical-unit summary to data/exp_c_summary.json.
+Use --plot-only to read the saved NPZ and JSON. Neither mode runs simulations.
 """
 
 from __future__ import annotations
@@ -334,17 +328,17 @@ def plot_dispersions(raw: dict[str, dict[str, np.ndarray]]) -> None:
         ("scvx_6dof", "6-DOF SCP", PALETTE["orange"], "s", "-.", 5),
     ]
 
-    # Equal X/Y span for strict 1:1 scale; shifted bounds reduce legend/inset occlusion
+    # Keep equal X/Y spans and leave room above the 3-sigma ellipses for the legend.
     # (stem, fx, fy, xlabel, ylabel, xlim, ylim, tick_step, zlim, ztick)
     specs = [
         ("mc_disp_pos", "term_pos_y_m", "term_pos_z_m",
-         r"$r_y$ [m]", r"$r_z$ [m]", (-115.0, 125.0), (-125.0, 115.0), 50.0, 22.0, 15.0),
+         r"$r_y$ [m]", r"$r_z$ [m]", (-160.0, 140.0), (-145.0, 155.0), 50.0, 22.0, 15.0),
         ("mc_disp_vel", "term_vel_y_mps", "term_vel_z_mps",
-         r"$v_y$ [m/s]", r"$v_z$ [m/s]", (-22.0, 22.0), (-22.0, 22.0), 10.0, 3.2, 2.0),
+         r"$v_y$ [m/s]", r"$v_z$ [m/s]", (-36.0, 36.0), (-33.0, 39.0), 10.0, 3.2, 2.0),
         ("mc_disp_att", "term_pitch_deg", "term_yaw_deg",
-         r"Pitch $\theta$ [deg]", r"Yaw $\psi$ [deg]", (-16.0, 16.0), (-14.0, 18.0), 8.0, 5.2, 4.0),
+         r"Pitch $\theta$ [deg]", r"Yaw $\psi$ [deg]", (-23.0, 23.0), (-16.0, 30.0), 8.0, 5.2, 4.0),
         ("mc_disp_rate", "term_rate_q_deg_s", "term_rate_r_deg_s",
-         r"$\omega_y$ [deg/s]", r"$\omega_z$ [deg/s]", (-8.0, 8.0), (-8.0, 8.0), 4.0, 2.8, 2.0),
+         r"$\omega_y$ [deg/s]", r"$\omega_z$ [deg/s]", (-17.0, 17.0), (-12.0, 22.0), 4.0, 2.8, 2.0),
     ]
 
     for stem, fx, fy, xl, yl, xlim, ylim, tstep, zlim, ztick in specs:
@@ -370,7 +364,7 @@ def plot_dispersions(raw: dict[str, dict[str, np.ndarray]]) -> None:
             else:
                 kw["edgecolors"] = "none"
             ax.scatter(x, y, **kw)
-            _draw_cov_ellipse(ax, x, y, color=col, n_std=2.5 if key == "fuel_only" else 3.0, ls=ls, lw=1.1)
+            _draw_cov_ellipse(ax, x, y, color=col, n_std=3.0, ls=ls, lw=1.1)
 
         ax.set_xlabel(xl)
         ax.set_ylabel(yl)

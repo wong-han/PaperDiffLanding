@@ -6,3 +6,4 @@ cvxpy>=1.4
 cvxpylayers>=0.1.6
 ecos>=2.0.12
 matplotlib>=3.7
+threadpoolctl>=3.1

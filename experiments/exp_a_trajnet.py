@@ -1,18 +1,8 @@
-"""
-Part 1 (Section IV.A): Offline Training Efficiency, Prediction Accuracy, and Warm-Start Acceleration.
+"""Compare the trajectory branch and a parameter-matched MLP (Fig. 4 and Table 2).
 
-Self-contained V13 experiment comparing matched-capacity baselines on the 2,000-scene dataset:
-  - MLP               : 4-branch Decoupled MLP (~122k params)
-  - Trajectory Branch : Physics-Informed SO(2)-Equivariant Trajectory Branch (~122k params)
-  - Cold Start        : Straight-line interpolation initialization (warm-start baseline)
-
-Saves all raw curves, per-scene warm-start arrays, and summary metrics to:
-  - data/exp_a_data.npz
-  - data/exp_a_summary.json
-  - figures/exp_a_training_loss.{png,pdf}
-  - figures/exp_a_warmstart.{png,pdf}
-
-Run with --plot-only to regenerate figures from data/exp_a_data.npz.
+Use --plot-only for the saved curves and InD metrics. The default run retrains
+both models and benchmarks warm starts using the deployed planner checkpoints.
+The OOD evaluation has a separate entry point in run_ood_n200.py.
 """
 
 from __future__ import annotations
@@ -286,7 +276,7 @@ def run_warmstart_benchmark(
             scene["environment"].update({"k_drag": float(env[0]), "H_scale": float(env[1]), "wind_y": float(env[2])})
             configure_scene(cfg, scene)
 
-            # Fixed ForceNet and WeightNet from deployed V13 Trajectory Branch
+            # Fixed ForceNet and WeightNet from deployed Trajectory Branch
             X_tb, U_tb, s_tb = tb_deployed(ctx, cfg)
             F_net = force_net(X_tb, U_tb, s_tb)
             w_rate, w_acc = weight_net(X_tb, U_tb, s_tb)
@@ -359,7 +349,7 @@ def collect_and_save() -> tuple[dict[str, np.ndarray], dict]:
         ctx_tr, X_tr, U_tr, s_tr, ctx_va, X_va, U_va, s_va, cfg, stds, epochs=EPOCHS, device=device,
     )
 
-    # Load deployed V13 models for warm-start benchmark
+    # Load deployed models for warm-start benchmark
     traj_ckpt = torch.load(V13_DIR / "model" / "traj_net.pt", map_location="cpu", weights_only=False)
     tb_deployed = TrajectoryNet(hidden_dim=traj_ckpt["hidden_dim"], latent_dim=traj_ckpt["latent_dim"])
     tb_deployed.load_state_dict(traj_ckpt["model"])
@@ -536,7 +526,7 @@ def main() -> None:
     plot_training_loss(data)
     plot_warmstart(data)
 
-    print("\n=== Part 1 (Trajectory Branch vs MLP, N=2000) Summary ===")
+    print(f"\n=== Trajectory branch vs MLP (train={summary['train_scenes']}, validation={summary['val_scenes']}) ===")
     for name in ("mlp", "trajectory_branch"):
         a = summary["accuracy_nondim"][name]
         print(

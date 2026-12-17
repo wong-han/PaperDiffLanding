@@ -1,184 +1,188 @@
-"""Generate 200 OOD test scenes (1.5x dispersion) in v13 and evaluate v13 MLP vs Trajectory Branch."""
+"""Generate, audit and evaluate the 200 multi-azimuth OOD cases without training."""
+
 from __future__ import annotations
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from contextlib import redirect_stdout
-import io, json, os, sys, time
+
+import argparse
+import hashlib
+import json
+import math
 from pathlib import Path
-import numpy as np
+
 import torch
 
-EXP_DIR = Path(__file__).resolve().parent
-V13_DIR = EXP_DIR.parent
-DATA_DIR = EXP_DIR / "data"
-for p in (str(EXP_DIR), str(V13_DIR)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
-
-from exp_a_trajnet import MatchedBranchMLP, compute_label_stds, eval_accuracy, set_seed, train_model, EPOCHS, SEED
-from u1_pipeline_common import (
-    BASE_ETA, BASE_R, BASE_V, configure_scene, fixed_attitude_weights,
-    load_dataset, sample_force_at_nodes, sample_scene, scene_context, vector_rms,
+from ood_teacher import (
+    BASE, COLD_DAMPING, DATA, FORCE_TOL, K, MAX_UPDATES, N, PROGRESS, ROOT, ROTATED, SEED,
+    SOURCE_DAMPING, WEIGHTS,
+    generate, rotated_inputs, save_tensor_file,
 )
-from z1_planner_cvx_a import ConvexSCPPlanner, ReducedMoreConfig, ReducedMoreModel
-from z3_sim_env_diff import Rocket6DoFDiff, simulate_tracking
+from exp_a_trajnet import MatchedBranchMLP, eval_accuracy
+from u1_pipeline_common import save_csv
+from z1_planner_cvx_a import ReducedMoreConfig
 from z6_traj_net import TrajectoryNet
-from z9_force_correction_net import ForceCorrectionNet
 
-torch.set_default_dtype(torch.float64)
-
-_OOD_PLANNER = None
-_OOD_CFG = None
-_OOD_TRAJ = None
-_OOD_FORCE = None
-
-
-def _solve_ood_scene(seed: int) -> dict | None:
-    global _OOD_PLANNER, _OOD_CFG, _OOD_TRAJ, _OOD_FORCE
-    os.environ["OMP_NUM_THREADS"] = "1"
-    os.environ["MKL_NUM_THREADS"] = "1"
-    torch.set_num_threads(1)
-
-    rng = np.random.default_rng(seed)
-    scene = sample_scene(0)
-    r_init = BASE_R + rng.normal(size=3) * 0.30
-    r_init[0] = max(float(r_init[0]), 0.85)
-    horiz = float(np.hypot(r_init[1], r_init[2]))
-    if horiz > 0.90 * r_init[0]:
-        scale = 0.90 * r_init[0] / horiz
-        r_init[1] *= scale
-        r_init[2] *= scale
-    v_init = BASE_V + rng.normal(size=3) * 0.30
-    eta_init = BASE_ETA + rng.normal(size=2) * np.deg2rad(15.0)
-    eta_norm = float(np.linalg.norm(eta_init))
-    if eta_norm > np.deg2rad(50.0):
-        eta_init = eta_init * (np.deg2rad(50.0) / eta_norm)
-
-    scene["r_init"], scene["v_init"], scene["eta_init"] = r_init, v_init, eta_init
-
-    if _OOD_PLANNER is None:
-        _OOD_CFG = ReducedMoreConfig(K=20)
-        _OOD_PLANNER = ConvexSCPPlanner(_OOD_CFG, ReducedMoreModel(_OOD_CFG), solver="ECOS")
-        with redirect_stdout(io.StringIO()):
-            _OOD_PLANNER.compile_problem()
-        t_ck = torch.load(V13_DIR / "model" / "traj_net.pt", map_location="cpu", weights_only=False)
-        _OOD_TRAJ = TrajectoryNet(hidden_dim=t_ck["hidden_dim"], latent_dim=t_ck.get("latent_dim", 64))
-        _OOD_TRAJ.load_state_dict(t_ck["model"]); _OOD_TRAJ.eval()
-        f_ck = torch.load(V13_DIR / "model" / "force_net_pretrained.pt", map_location="cpu", weights_only=False)
-        _OOD_FORCE = ForceCorrectionNet(hidden_dim=f_ck["hidden_dim"], force_limit=f_ck["force_limit"], arch=f_ck.get("arch", "conv1d"))
-        _OOD_FORCE.load_state_dict(f_ck["model"]); _OOD_FORCE.eval()
-
-    cfg, planner = _OOD_CFG, _OOD_PLANNER
-    configure_scene(cfg, scene)
-    weights = fixed_attitude_weights(cfg, 0.01, 0.01)
-
-    try:
-        converged = False
-        with torch.no_grad():
-            X0, U0, s0 = _OOD_TRAJ(scene_context(scene), cfg)
-            applied = _OOD_FORCE(X0, U0, s0).detach()
-            warm_start = (X0.detach(), U0.detach(), s0.detach())
-            for _ in range(12):
-                with redirect_stdout(io.StringIO()):
-                    X, U, sigma, _, _ = planner(*weights, warm_start_trajectory=warm_start, force_sequence=applied)
-                res = simulate_tracking(
-                    X, U, sigma, control_rate=100, sim_rate=200,
-                    rocket=Rocket6DoFDiff(env_params=scene["environment"]),
-                )
-                measured = (
-                    sample_force_at_nodes(res.drag_force_inertial, res.tau, cfg.K)
-                    + sample_force_at_nodes(res.attitude_force_inertial, res.tau, cfg.K)
-                )
-                if vector_rms(measured - applied) <= 0.05:
-                    converged = True
-                    break
-                applied = measured.detach()
-                warm_start = (X.detach(), U.detach(), sigma.detach())
-        if not converged:
-            return None
-        return {
-            "context": scene_context(scene).cpu(),
-            "X": X.detach().cpu(),
-            "U": U.detach().cpu(),
-            "sigma": sigma.detach().cpu().reshape(()),
-        }
-    except Exception:
-        return None
+MLP = DATA / "exp_a_mlp_n1000.pt"
+TRAJ = ROOT / "model" / "traj_net.pt"
+TRAIN = ROOT / "data" / "fixed_point_dataset.pt"
+SUMMARY = DATA / "exp_a_ood_n200_summary.json"
+AUDIT = DATA / "exp_a_ood_n200_checks.csv"
+TOL = 1e-6  # absolute tolerance in solver units (angles in radians)
 
 
-def main() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    ood_path = DATA_DIR / "exp_a_gen_ood_dataset_n200.pt"
-    if ood_path.exists():
-        ood = torch.load(ood_path, map_location="cpu", weights_only=False)
-    else:
-        # Start from existing 100 OOD scenes if present, then add 100 more with disjoint seeds
-        base_100 = DATA_DIR / "exp_a_gen_ood_dataset.pt"
-        samples = []
-        if base_100.exists():
-            d100 = torch.load(base_100, map_location="cpu", weights_only=False)
-            for i in range(len(d100["context"])):
-                samples.append({
-                    "context": d100["context"][i],
-                    "X": d100["X"][i],
-                    "U": d100["U"][i],
-                    "sigma": d100["sigma"][i],
-                })
-        target = 200
-        need = target - len(samples)
-        if need > 0:
-            t0 = time.perf_counter()
-            seeds = list(range(92000, 92000 + need * 2))
-            print(f"Generating {need} additional OOD scenes (target={target}) across 6 workers...", flush=True)
-            with ProcessPoolExecutor(max_workers=6) as pool:
-                futs = [pool.submit(_solve_ood_scene, s) for s in seeds]
-                for fut in as_completed(futs):
-                    r = fut.result()
-                    if r is not None:
-                        samples.append(r)
-                        if len(samples) % 25 == 0 or len(samples) >= target:
-                            print(f"  OOD collected {len(samples)}/{target} ({time.perf_counter()-t0:.1f}s)", flush=True)
-                        if len(samples) >= target:
-                            break
-        samples = samples[:target]
-        ood = {
-            "context": torch.stack([s["context"] for s in samples]),
-            "X": torch.stack([s["X"] for s in samples]),
-            "U": torch.stack([s["U"] for s in samples]),
-            "sigma": torch.stack([s["sigma"] for s in samples]),
-        }
-        torch.save(ood, ood_path)
-        print(f"Saved 200 OOD scenes to {ood_path}", flush=True)
+def load(path: Path) -> dict:
+    return torch.load(path, map_location="cpu", weights_only=True)
 
-    # Evaluate v13 Trajectory Branch and v13 MatchedBranchMLP on OOD (N=200)
-    ds = load_dataset(V13_DIR / "data" / "fixed_point_dataset.pt")
-    n_tr = int(ds["train_count"])
-    ctx_tr, X_tr, U_tr, s_tr = ds["context"][:n_tr].to(torch.float64), ds["X"][:n_tr].to(torch.float64), ds["U"][:n_tr].to(torch.float64), ds["sigma"][:n_tr].to(torch.float64)
-    ctx_va, X_va, U_va, s_va = ds["context"][n_tr:].to(torch.float64), ds["X"][n_tr:].to(torch.float64), ds["U"][n_tr:].to(torch.float64), ds["sigma"][n_tr:].to(torch.float64)
-    cfg = ReducedMoreConfig(K=20, max_omega_deg=600.0, max_ang_acc_deg=600.0)
-    stds = compute_label_stds(X_tr, U_tr, s_tr)
 
-    mlp_ckpt_path = DATA_DIR / "exp_a_mlp_n1000.pt"
-    if mlp_ckpt_path.exists():
-        mlp = MatchedBranchMLP(8, 128)
-        mlp.load_state_dict(torch.load(mlp_ckpt_path, map_location="cpu", weights_only=False)["model"])
-        mlp.eval()
-    else:
-        set_seed(SEED)
-        mlp, _ = train_model("MLP", MatchedBranchMLP(8, 128), ctx_tr, X_tr, U_tr, s_tr, ctx_va, X_va, U_va, s_va, cfg, stds, epochs=EPOCHS)
-        torch.save({"model": mlp.state_dict()}, mlp_ckpt_path)
+def azimuth(ctx):
+    return torch.rad2deg(torch.atan2(ctx[:, 2], ctx[:, 1])).remainder(360)
 
-    tb_ck = torch.load(V13_DIR / "model" / "traj_net.pt", map_location="cpu", weights_only=False)
-    tb = TrajectoryNet(hidden_dim=tb_ck["hidden_dim"], latent_dim=tb_ck.get("latent_dim", 64))
-    tb.load_state_dict(tb_ck["model"]); tb.eval()
 
-    out = {
-        "n_ood": int(len(ood["context"])),
-        "mlp_ood": eval_accuracy(mlp, ood["context"].to(torch.float64), ood["X"].to(torch.float64), ood["U"].to(torch.float64), ood["sigma"].to(torch.float64), cfg),
-        "tb_ood": eval_accuracy(tb, ood["context"].to(torch.float64), ood["X"].to(torch.float64), ood["U"].to(torch.float64), ood["sigma"].to(torch.float64), cfg),
+def check_inputs(ctx):
+    train = load(TRAIN)
+    n_train = train["train_count"]
+    other = train["context"]
+    if len(torch.unique(ctx.round(decimals=9), dim=0)) != N:
+        raise ValueError("Duplicate OOD initial states")
+    distances = torch.cdist(ctx, other, p=float("inf"))
+    if (distances <= 1e-9).any():
+        raise ValueError("OOD initial states overlap the training or held-out split")
+    angles, train_angles = azimuth(ctx), azimuth(other[:n_train])
+    counts = torch.bincount((angles / 90).long(), minlength=4)
+    if (counts == 0).any():
+        raise ValueError("Missing azimuth quadrant")
+    return {
+        "quadrant_counts": counts.tolist(),
+        "azimuth_range_deg": [angles.min().item(), angles.max().item()],
+        "outside_train_azimuth_range": int(((angles < train_angles.min()) |
+                                            (angles > train_angles.max())).sum()),
+        "unique": len(ctx), "overlap_train": 0, "overlap_held_out": 0,
     }
-    (DATA_DIR / "exp_a_ood_n200_summary.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
-    print("\n=== OOD (N=200) Summary ===")
-    print(json.dumps(out, indent=2))
+
+
+def audit_labels(ds, cfg, context, phi):
+    """Check the exact inequalities of the last convex subproblem, per scene."""
+    if not torch.equal(ds["context"], context) or not torch.equal(ds["phi_rad"], phi):
+        raise ValueError("Cached OOD inputs or order differ from the seeded inputs")
+    shapes = {
+        "X": (N, 7, K), "U": (N, 3, K), "force": (N, 3, K), "measured_force": (N, 3, K),
+        **{k: (N,) for k in ("sigma", "sigma_ref", "updates", "force_rms",
+                              "scp_iterations", "virtual_control", "relaxation", "source_init")},
+    }
+    for key, shape in shapes.items():
+        if key not in ds or ds[key].shape != shape or not torch.isfinite(ds[key]).all():
+            raise ValueError(f"Invalid {key} in OOD labels. Run with --rebuild")
+    x, u, sigma, ref = ds["X"], ds["U"], ds["sigma"], ds["sigma_ref"]
+    eta = u[:, 1:]
+    d1 = eta.diff(dim=2)
+    def norm(t):
+        return torch.linalg.vector_norm(t, dim=1)
+
+    tilt = norm(eta).amax(dim=1)
+    rate = norm(d1).amax(dim=1)
+    accel = norm(d1.diff(dim=2)).amax(dim=1)
+    rate_limit = math.radians(cfg.max_omega_deg) * cfg.dtau * sigma
+    accel_limit = math.radians(cfg.max_ang_acc_deg) * cfg.dtau**2 * sigma * ref
+    # Reconstruct the original finite difference separately from the SCP bound.
+    accel_at_sigma = torch.rad2deg(accel) / (cfg.dtau * sigma).square()
+    rms = norm(ds["measured_force"] - ds["force"]).square().mean(dim=1).sqrt()
+    init = torch.cat([x[:, 1:, 0], eta[:, :, 0]], dim=1)
+    terminal = torch.cat([x[:, 1:, -1], eta[:, :, -1]], dim=1)
+    errors = {
+        "initial": (init - context).abs().amax(dim=1),
+        "terminal": terminal.abs().amax(dim=1),
+        "initial_mass": (x[:, 0, 0] - cfg.m_wet).abs(),
+        "mass": cfg.m_dry - x[:, 0].amin(dim=1),
+        "altitude": -x[:, 1].amin(dim=1),
+        "glide_slope": (norm(x[:, 2:4]) - x[:, 1] / cfg.tan_gamma_gs).amax(dim=1),
+        "low_thrust": cfg.T_min - u[:, 0].amin(dim=1),
+        "high_thrust": u[:, 0].amax(dim=1) - cfg.T_max,
+        "min_duration": cfg.sigma_min - sigma, "max_duration": sigma - cfg.sigma_max,
+        "tilt": tilt - cfg.max_tilt, "rate": rate - rate_limit,
+        "acceleration": accel - accel_limit,
+        "endpoint_rates": norm(d1[:, :, [0, -1]]).amax(dim=1),
+        "force_rms_mismatch": (rms - ds["force_rms"]).abs(),
+    }
+    failed = {k: v > TOL for k, v in errors.items()}
+    failed["force_convergence"] = (rms > FORCE_TOL) | (ds["updates"] < 2) | (ds["updates"] > MAX_UPDATES)
+    failed["scp_convergence"] = ((sigma - ref).abs() >= cfg.convergence_tol) | (
+        ds["virtual_control"] >= cfg.convergence_tol)
+    invalid = {k: mask.nonzero().flatten().tolist() for k, mask in failed.items() if mask.any()}
+    if invalid:
+        raise ValueError(f"OOD audit failed (zero-based indices): {invalid}")
+    columns = {
+        "azimuth_deg": azimuth(context), "sigma": sigma, "sigma_ref": ref,
+        "source_force_init": ds["source_init"], "relaxation": ds["relaxation"],
+        "force_updates": ds["updates"], "force_change_rms": rms,
+        "scp_iterations": ds["scp_iterations"], "virtual_control": ds["virtual_control"],
+        "peak_angle_norm_deg": torch.rad2deg(tilt), "rate_limit_ratio": rate / rate_limit,
+        "acceleration_limit_ratio": accel / accel_limit,
+        "peak_accel_deg_per_time_unit_sq_at_sigma": accel_at_sigma,
+        "start_error": errors["initial"], "end_error": errors["terminal"],
+    }
+    rows = [{"scene": i, **{k: v[i].item() for k, v in columns.items()}} for i in range(N)]
+    return {
+        "valid_scenes": len(rows), "constraint_tolerance": TOL,
+        "restart_indices": (ds["relaxation"] < 1).nonzero().flatten().tolist(),
+        "source_force_init_indices": ds["source_init"].nonzero().flatten().tolist(),
+        "max_peak_angle_norm_deg": torch.rad2deg(tilt).max().item(),
+        "max_rate_limit_ratio": (rate / rate_limit).max().item(),
+        "max_acceleration_limit_ratio": (accel / accel_limit).max().item(),
+        "final_duration_diagnostic": {
+            "peak_deg_per_time_unit_sq": accel_at_sigma.max().item(),
+            "nominal_bound": cfg.max_ang_acc_deg,
+            "above_nominal_bound": int((accel_at_sigma > cfg.max_ang_acc_deg).sum()),
+            "max_relative_excess": max(0.0, accel_at_sigma.max().item() / cfg.max_ang_acc_deg - 1),
+        },
+        "max_force_change_rms": rms.max().item(),
+        "max_violation_by_constraint": {k: v.max().clamp_min(0).item() for k, v in errors.items()},
+    }, rows
+
+
+def evaluate(ds, base, cfg):
+    mlp = MatchedBranchMLP(8, 128)
+    mlp.load_state_dict(load(MLP)["model"])
+    ck = load(TRAJ)
+    tb = TrajectoryNet(hidden_dim=ck["hidden_dim"], latent_dim=ck.get("latent_dim", 64))
+    tb.load_state_dict(ck["model"])
+    metrics = {}
+    for suffix, data in [("ood", ds), ("ood_unrotated", base)]:
+        for name, model in [("mlp", mlp), ("tb", tb)]:
+            metrics[f"{name}_{suffix}"] = eval_accuracy(
+                model.eval(), data["context"], data["X"], data["U"], data["sigma"], cfg)
+    return metrics
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workers", type=int, default=6)
+    parser.add_argument("--rebuild", action="store_true", help="Re-solve the same 200 input scenes")
+    args = parser.parse_args()
+    torch.set_num_threads(1)
+    base = load(BASE)
+    ctx, phi = rotated_inputs(base["context"])
+    inputs = check_inputs(ctx)
+    cfg = ReducedMoreConfig(K=K)
+    rebuild = args.rebuild or not ROTATED.exists()
+    ds = generate(ctx, phi, base, args.workers) if rebuild else load(ROTATED)
+    audit, rows = audit_labels(ds, cfg, ctx, phi)
+    metrics = evaluate(ds, base, cfg)
+    if rebuild:
+        save_tensor_file(ds, ROTATED)
+    summary = {
+        "n_ood": N, "rotation_seed": SEED, "ood_dataset_rotated": ROTATED.name,
+        "teacher": {"initialization": "cold", "fixed_point_retry_relaxation": COLD_DAMPING,
+                    "source_force_retry_relaxation": SOURCE_DAMPING,
+                    "weights": list(WEIGHTS), "force_tol": FORCE_TOL,
+                    "max_updates": MAX_UPDATES, "control_rate": 100, "sim_rate": 200},
+        "inputs": inputs, "label_audit": audit, **metrics,
+        "sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                   for p in [BASE, ROTATED, MLP, TRAJ, TRAIN]},
+    }
+    report = json.dumps(summary, indent=2, allow_nan=False)
+    save_csv(rows, AUDIT)
+    SUMMARY.write_text(report + "\n", encoding="utf-8")
+    if rebuild:
+        PROGRESS.unlink(missing_ok=True)
+    print(report)
 
 
 if __name__ == "__main__":

@@ -6,8 +6,8 @@ inside the 3-DOF fuel-optimal SCP planner (zero attitude-rate/acceleration weigh
 cold-start initialization), then evaluates closed-loop tracking in the full 6-DOF simulator.
 
 Saves:
-  - v12/validation/ablation/g1_3dof_drag/one_shot_metrics.csv
-  - v12/validation/ablation/g1_3dof_drag/summary.json
+  - validation/ablation/g1_3dof_drag/one_shot_metrics.csv
+  - validation/ablation/g1_3dof_drag/summary.json
 """
 
 from __future__ import annotations
